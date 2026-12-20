@@ -179,9 +179,125 @@
     document.body.classList.toggle("touch-device", touchCapable);
 
     let player, wingman, enemies, shots, enemyShots, bombs;
-    let backgroundTanks, tracers, stars, asteroids;
+    let backgroundTanks, tracers, stars, asteroids, effects;
     let score, clock, spawnTimer, lastTime, paused, gameOver, terrainOffset;
     let boostsUsed, boostTime, selectedWeapon, asteroidTimer;
+    let audioContext, masterGain, engineOscillator, engineGain, noiseBuffer;
+
+    function ensureAudio() {
+      if (!audioContext) {
+        const AudioContext = window.AudioContext;
+        if (!AudioContext) return;
+
+        audioContext = new AudioContext();
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = 0.45;
+        masterGain.connect(audioContext.destination);
+
+        engineOscillator = audioContext.createOscillator();
+        engineOscillator.type = "sawtooth";
+        const engineFilter = audioContext.createBiquadFilter();
+        engineFilter.type = "lowpass";
+        engineFilter.frequency.value = 240;
+        engineGain = audioContext.createGain();
+        engineGain.gain.value = 0;
+        engineOscillator.connect(engineFilter);
+        engineFilter.connect(engineGain);
+        engineGain.connect(masterGain);
+        engineOscillator.start();
+
+        noiseBuffer = audioContext.createBuffer(
+          1, audioContext.sampleRate * 0.35, audioContext.sampleRate
+        );
+        const noise = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < noise.length; i++) {
+          noise[i] = Math.random() * 2 - 1;
+        }
+      }
+
+      if (audioContext.state === "suspended") audioContext.resume();
+      syncEngineAudio();
+    }
+
+    function syncEngineAudio() {
+      if (!audioContext) return;
+      const active = !paused && !gameOver && player &&
+        (player.type === "plane" || player.type === "tank");
+      const now = audioContext.currentTime;
+      const frequency = player?.type === "tank" ? 48 : 72;
+      engineOscillator.frequency.setTargetAtTime(
+        frequency * (boostTime > 0 ? 1.65 : 1), now, 0.08
+      );
+      engineGain.gain.setTargetAtTime(active ? 0.075 : 0, now, 0.12);
+    }
+
+    function playTone(startFrequency, endFrequency, duration, volume, type = "square") {
+      if (!audioContext) return;
+      const now = audioContext.currentTime;
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = type;
+      oscillator.frequency.setValueAtTime(startFrequency, now);
+      oscillator.frequency.exponentialRampToValueAtTime(endFrequency, now + duration);
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      oscillator.connect(gain);
+      gain.connect(masterGain);
+      oscillator.start(now);
+      oscillator.stop(now + duration);
+    }
+
+    function playNoise(duration, volume, cutoff) {
+      if (!audioContext) return;
+      const now = audioContext.currentTime;
+      const source = audioContext.createBufferSource();
+      const filter = audioContext.createBiquadFilter();
+      const gain = audioContext.createGain();
+      source.buffer = noiseBuffer;
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(cutoff, now);
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(masterGain);
+      source.start(now);
+      source.stop(now + duration);
+    }
+
+    function playBulletSound(team = "blue") {
+      playTone(
+        team === "blue" ? 620 : 330,
+        team === "blue" ? 210 : 120,
+        0.075,
+        0.035
+      );
+    }
+
+    function playHitSound(killed = false) {
+      if (killed) {
+        playNoise(0.24, 0.17, 900);
+        playTone(150, 45, 0.22, 0.11, "triangle");
+      } else {
+        playNoise(0.07, 0.07, 1800);
+        playTone(260, 110, 0.09, 0.045, "triangle");
+      }
+    }
+
+    function playBlastSound() {
+      playNoise(0.35, 0.2, 700);
+      playTone(100, 32, 0.32, 0.12, "triangle");
+    }
+
+    function addImpactEffect(x, y, killed = false) {
+      effects.push({
+        x, y,
+        radius: killed ? 30 : 10,
+        life: killed ? 0.34 : 0.14,
+        maxLife: killed ? 0.34 : 0.14,
+        killed
+      });
+    }
 
     function makeActor(type, x, y, team = "blue") {
       const size = type === "plane" ? [42, 58] :
@@ -200,6 +316,7 @@
       shots = [];
       enemyShots = [];
       bombs = [];
+      effects = [];
       tracers = [];
       backgroundTanks = [];
       stars = Array.from({ length: 130 }, () => ({
@@ -232,6 +349,7 @@
       boostTime = 0;
       selectedWeapon = 1;
       menu.classList.add("open");
+      syncEngineAudio();
     }
 
     function setMode(type) {
@@ -240,6 +358,7 @@
       wingman = makeActor(type, Math.max(0, player.x - 55), player.y - 15);
       enemies = [];
       selectedWeapon = 1;
+      syncEngineAudio();
     }
 
     document.querySelectorAll("[data-unit]").forEach(button => {
@@ -252,6 +371,7 @@
       if (key) {
         const press = event => {
           event.preventDefault();
+          ensureAudio();
           if (!paused) {
             keys.add(key);
             button.classList.add("active");
@@ -269,6 +389,7 @@
       } else {
         button.addEventListener("pointerdown", event => {
           event.preventDefault();
+          ensureAudio();
           if (button.dataset.action === "weapon") {
             const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };
             for (let offset = 1; offset <= 4; offset++) {
@@ -289,6 +410,7 @@
     });
 
     document.querySelector("#resume").addEventListener("click", () => {
+      ensureAudio();
       togglePause(false);
     });
 
@@ -297,9 +419,11 @@
       paused = value;
       menu.classList.toggle("open", paused);
       keys.clear();
+      syncEngineAudio();
     }
 
     addEventListener("keydown", event => {
+      ensureAudio();
       const key = event.key.toLowerCase();
       if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) {
         event.preventDefault();
@@ -342,6 +466,15 @@
       target.hp = Math.max(0, target.hp - amount);
     }
 
+    function damageEnemy(enemy, amount, sound = true) {
+      if (enemy.hp <= 0) return;
+      damage(enemy, amount);
+      const killed = enemy.hp <= 0;
+      addImpactEffect(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2, killed);
+      if (sound) playHitSound(killed);
+      if (killed) score++;
+    }
+
     function spawnShot(x, y, vx, vy, damageAmount, team) {
       const shot = { x, y, vx, vy, damage: damageAmount, w: 6, h: 12 };
       (team === "blue" ? shots : enemyShots).push(shot);
@@ -351,6 +484,7 @@
       const cx = player.x + player.w / 2;
       const cy = player.y;
       const upgraded = score >= 40;
+      playBulletSound();
 
       if (player.type === "plane") {
         if (selectedWeapon === 4 && score >= 60) {
@@ -390,7 +524,13 @@
     }
 
     function clearEnemies() {
-      score += enemies.filter(enemy => enemy.hp > 0).length;
+      for (const enemy of enemies) {
+        if (enemy.hp > 0) {
+          addImpactEffect(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2, true);
+          score++;
+        }
+      }
+      if (enemies.length) playBlastSound();
       enemies = [];
       enemyShots = [];
       bombs = bombs.filter(bomb => bomb.owner !== "red");
@@ -404,7 +544,7 @@
       if (bomb.owner === "blue") {
         for (const enemy of enemies) {
           if (Math.hypot(enemy.x + enemy.w / 2 - cx, enemy.y + enemy.h / 2 - cy) < radius) {
-            damage(enemy, bomb.damage || 50);
+            damageEnemy(enemy, bomb.damage || 50);
           }
         }
       } else {
@@ -415,6 +555,7 @@
         }
       }
 
+      playBlastSound();
       bomb.blast = { x: cx, y: cy, radius, time: 0.35 };
     }
 
@@ -423,6 +564,7 @@
       clock += dt;
       terrainOffset = (terrainOffset + 70 * dt) % 80;
       boostTime = Math.max(0, boostTime - dt);
+      syncEngineAudio();
       if (player.type === "plane") updateAsteroids(dt);
 
       const dx = (keys.has("arrowright") || keys.has("d") ? 1 : 0) -
@@ -454,6 +596,7 @@
 
       wingman.fire -= dt;
       if (wingman.fire <= 0) {
+        playBulletSound();
         spawnShot(wingman.x + wingman.w / 2 - 3, wingman.y, 0, -430,
           score >= 40 ? 50 : 35, "blue");
         wingman.fire = score >= 40 ? 0.3 : 0.48;
@@ -508,6 +651,7 @@
         enemy.bomb -= dt;
 
         if (enemy.fire <= 0) {
+          playBulletSound("red");
           const upgraded = score >= 40;
           const spread = upgraded ? [-55, 0, 55] : [0];
           for (const vx of spread) {
@@ -545,14 +689,16 @@
         !bomb.exploded || (bomb.blast && bomb.blast.time > 0)
       );
 
+      for (const effect of effects) effect.life -= dt;
+      effects = effects.filter(effect => effect.life > 0);
+
       for (const shot of shots) {
         const enemy = enemies.find(candidate =>
           candidate.hp > 0 && overlaps(shot, candidate)
         );
         if (enemy) {
-          damage(enemy, shot.damage);
+          damageEnemy(enemy, shot.damage);
           shot.hit = true;
-          if (enemy.hp <= 0) score++;
         }
       }
       shots = shots.filter(shot =>
@@ -584,17 +730,20 @@
       for (const enemy of enemies) {
         if (enemy.hp > 0 && overlaps(enemy, playerBox)) {
           damage(player, 20);
-          enemy.hp = 0;
+          damageEnemy(enemy, enemy.hp);
         } else if (enemy.hp > 0 && overlaps(enemy, wingBox)) {
           damage(wingman, 20);
-          enemy.hp = 0;
+          damageEnemy(enemy, enemy.hp);
         }
       }
 
       enemies = enemies.filter(enemy =>
         enemy.hp > 0 && enemy.y < canvas.height + 20
       );
-      if (player.hp <= 0 || wingman.hp <= 0) gameOver = true;
+      if (player.hp <= 0 || wingman.hp <= 0) {
+        gameOver = true;
+        syncEngineAudio();
+      }
     }
 
     function drawTerrain() {
@@ -888,6 +1037,24 @@
           ctx.fill();
         }
       }
+
+      for (const effect of effects) {
+        const progress = 1 - effect.life / effect.maxLife;
+        const radius = effect.radius * (0.25 + progress * 0.75);
+        ctx.globalAlpha = 1 - progress;
+        ctx.fillStyle = effect.killed ? "#ff9f43" : "#fff2a1";
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        if (effect.killed) {
+          ctx.strokeStyle = "#ffe6a1";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(effect.x, effect.y, radius * 1.35, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
 
       ctx.fillStyle = "white";
       ctx.font = "15px sans-serif";

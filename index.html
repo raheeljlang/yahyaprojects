@@ -13,9 +13,23 @@
       background: #101827;
       color: white;
       font: 16px sans-serif;
+      overflow: hidden;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
     }
-    #wrap { position: relative; }
-    canvas { display: block; border: 2px solid #718096; }
+    #wrap {
+      position: relative;
+      width: min(480px, calc(100vw - 16px));
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 3 / 4;
+      border: 2px solid #718096;
+      box-sizing: border-box;
+    }
     #menu {
       position: absolute;
       inset: 0;
@@ -47,11 +61,97 @@
     }
     button:hover { background: #58a8d7; }
     #hint { color: #c5d2e3; font-size: 13px; line-height: 1.5; }
+    #touch-controls {
+      display: none;
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 8px;
+      align-items: end;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+    #touch-controls button {
+      width: 48px;
+      height: 48px;
+      margin: 2px;
+      padding: 0;
+      border: 2px solid rgba(220, 245, 255, 0.55);
+      border-radius: 50%;
+      background: rgba(22, 54, 78, 0.82);
+      font-size: 20px;
+      line-height: 44px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    #touch-controls button:active,
+    #touch-controls button.active {
+      background: rgba(88, 168, 215, 0.95);
+    }
+    #dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 52px);
+      grid-template-rows: repeat(3, 52px);
+      opacity: 0.92;
+    }
+    #dpad [data-key="arrowup"] { grid-column: 2; grid-row: 1; }
+    #dpad [data-key="arrowleft"] { grid-column: 1; grid-row: 2; }
+    #dpad [data-key="arrowdown"] { grid-column: 2; grid-row: 3; }
+    #dpad [data-key="arrowright"] { grid-column: 3; grid-row: 2; }
+    #action-controls {
+      display: grid;
+      grid-template-columns: repeat(2, 52px);
+      grid-template-rows: repeat(2, 52px);
+      gap: 2px;
+    }
+    #action-controls button {
+      width: 52px;
+      height: 52px;
+      font-size: 12px;
+    }
+    #action-controls #touch-fire {
+      width: 62px;
+      height: 62px;
+      border-radius: 50%;
+      font-size: 14px;
+      background: rgba(145, 50, 62, 0.9);
+    }
+    body.touch-device #touch-controls {
+      display: flex;
+    }
+    body.touch-device #hint {
+      display: none;
+    }
+    body.touch-device #panel {
+      width: min(290px, calc(100vw - 56px));
+    }
+    @media (max-height: 700px) and (orientation: landscape) {
+      body { align-items: start; }
+      #wrap { width: min(360px, calc(100vw - 16px)); }
+      #touch-controls button,
+      #dpad {
+        transform: scale(0.82);
+      }
+    }
   </style>
 </head>
 <body>
   <div id="wrap">
     <canvas id="game" width="480" height="640"></canvas>
+    <div id="touch-controls" aria-label="Touch game controls">
+      <div id="dpad">
+        <button type="button" data-key="arrowup" aria-label="Move up">&#9650;</button>
+        <button type="button" data-key="arrowleft" aria-label="Move left">&#9664;</button>
+        <button type="button" data-key="arrowdown" aria-label="Move down">&#9660;</button>
+        <button type="button" data-key="arrowright" aria-label="Move right">&#9654;</button>
+      </div>
+      <div id="action-controls">
+        <button type="button" id="touch-fire" data-key=" " aria-label="Fire">FIRE</button>
+        <button type="button" data-action="weapon" aria-label="Change weapon">WPN</button>
+        <button type="button" data-action="burn" aria-label="Afterburner">BOOST</button>
+        <button type="button" data-action="pause" aria-label="Pause or resume">P</button>
+      </div>
+    </div>
     <div id="menu" class="open">
       <div id="panel">
         <h2>Battlefield</h2>
@@ -74,6 +174,9 @@
     const ctx = canvas.getContext("2d");
     const menu = document.querySelector("#menu");
     const keys = new Set();
+    const touchCapable = navigator.maxTouchPoints > 0 ||
+      matchMedia("(pointer: coarse)").matches;
+    document.body.classList.toggle("touch-device", touchCapable);
 
     let player, wingman, enemies, shots, enemyShots, bombs;
     let backgroundTanks, tracers, stars, asteroids;
@@ -143,6 +246,48 @@
       button.addEventListener("click", () => setMode(button.dataset.unit));
     });
 
+    const touchButtons = document.querySelectorAll("#touch-controls button");
+    touchButtons.forEach(button => {
+      const key = button.dataset.key;
+      if (key) {
+        const press = event => {
+          event.preventDefault();
+          if (!paused) {
+            keys.add(key);
+            button.classList.add("active");
+          }
+        };
+        const release = event => {
+          event.preventDefault();
+          keys.delete(key);
+          button.classList.remove("active");
+        };
+        button.addEventListener("pointerdown", press);
+        button.addEventListener("pointerup", release);
+        button.addEventListener("pointercancel", release);
+        button.addEventListener("pointerleave", release);
+      } else {
+        button.addEventListener("pointerdown", event => {
+          event.preventDefault();
+          if (button.dataset.action === "weapon") {
+            const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };
+            for (let offset = 1; offset <= 4; offset++) {
+              const number = (selectedWeapon - 1 + offset) % 4 + 1;
+              if (score >= requiredPoints[number]) {
+                chooseWeapon(number);
+                break;
+              }
+            }
+          } else if (button.dataset.action === "burn") {
+            useAfterburner();
+          } else if (button.dataset.action === "pause") {
+            if (gameOver) reset();
+            else togglePause();
+          }
+        });
+      }
+    });
+
     document.querySelector("#resume").addEventListener("click", () => {
       togglePause(false);
     });
@@ -173,6 +318,7 @@
     });
 
     addEventListener("keyup", event => keys.delete(event.key.toLowerCase()));
+    addEventListener("blur", () => keys.clear());
 
     function chooseWeapon(number) {
       const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };

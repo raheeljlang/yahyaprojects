@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Battlefield</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #101827;
+      color: white;
+      font: 16px sans-serif;
+    }
+    #wrap { position: relative; }
+    canvas { display: block; border: 2px solid #718096; }
+    #menu {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: #101827dd;
+      text-align: center;
+    }
+    #menu.open { display: flex; }
+    #panel {
+      width: 290px;
+      padding: 18px;
+      border: 1px solid #91a4bb;
+      border-radius: 10px;
+      background: #1b2940;
+    }
+    button {
+      display: block;
+      width: 100%;
+      margin: 8px 0;
+      padding: 10px;
+      border: 0;
+      border-radius: 5px;
+      background: #3c8dbc;
+      color: white;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    button:hover { background: #58a8d7; }
+    #hint { color: #c5d2e3; font-size: 13px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game" width="480" height="640"></canvas>
+    <div id="menu" class="open">
+      <div id="panel">
+        <h2>Battlefield</h2>
+        <p>Choose your unit</p>
+        <button data-unit="plane">Plane</button>
+        <button data-unit="human">Human</button>
+        <button data-unit="tank">Tank</button>
+        <button id="resume">Resume game</button>
+        <p id="hint">
+          WASD/arrows move · Space fires · P pauses<br>
+          Weapons: 1, 2 (20 pts), 3 (40 pts), 4 (60 pts)<br>
+          Plane afterburner: Shift
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.querySelector("#game");
+    const ctx = canvas.getContext("2d");
+    const menu = document.querySelector("#menu");
+    const keys = new Set();
+
+    let player, wingman, enemies, shots, enemyShots, bombs;
+    let backgroundTanks, tracers;
+    let score, clock, spawnTimer, lastTime, paused, gameOver, terrainOffset;
+    let boostsUsed, boostTime, selectedWeapon;
+
+    function makeActor(type, x, y, team = "blue") {
+      const size = type === "plane" ? [42, 58] :
+                   type === "tank" ? [46, 48] : [28, 38];
+      return {
+        type, x, y, w: size[0], h: size[1],
+        team, hp: 100, fire: 0
+      };
+    }
+
+    function reset() {
+      player = makeActor("plane", 220, 500);
+      player.hp = 200;
+      wingman = makeActor("plane", 150, 485);
+      enemies = [];
+      shots = [];
+      enemyShots = [];
+      bombs = [];
+      tracers = [];
+      backgroundTanks = [];
+
+      for (let i = 0; i < 6; i++) {
+        backgroundTanks.push({
+          x: 25 + i * 82,
+          y: 120 + (i % 3) * 145,
+          team: i % 2 ? "red" : "blue",
+          direction: i % 2 ? -1 : 1,
+          fire: 0.4 + Math.random() * 1.5
+        });
+      }
+
+      score = 0;
+      clock = 0;
+      spawnTimer = 0;
+      lastTime = 0;
+      paused = true;
+      gameOver = false;
+      terrainOffset = 0;
+      boostsUsed = 0;
+      boostTime = 0;
+      selectedWeapon = 1;
+      menu.classList.add("open");
+    }
+
+    function setMode(type) {
+      player = makeActor(type, player.x, player.y);
+      player.hp = 200;
+      wingman = makeActor(type, Math.max(0, player.x - 55), player.y - 15);
+      enemies = [];
+      selectedWeapon = 1;
+    }
+
+    document.querySelectorAll("[data-unit]").forEach(button => {
+      button.addEventListener("click", () => setMode(button.dataset.unit));
+    });
+
+    document.querySelector("#resume").addEventListener("click", () => {
+      togglePause(false);
+    });
+
+    function togglePause(value = !paused) {
+      if (gameOver) return;
+      paused = value;
+      menu.classList.toggle("open", paused);
+      keys.clear();
+    }
+
+    addEventListener("keydown", event => {
+      const key = event.key.toLowerCase();
+      if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) {
+        event.preventDefault();
+      }
+      if (key === "p" && !event.repeat && !gameOver) {
+        togglePause();
+        return;
+      }
+      if (gameOver && key === "r") {
+        reset();
+        return;
+      }
+      if (["1", "2", "3", "4"].includes(key)) chooseWeapon(Number(key));
+      if (key === "shift" && !event.repeat) useAfterburner();
+      keys.add(key);
+    });
+
+    addEventListener("keyup", event => keys.delete(event.key.toLowerCase()));
+
+    function chooseWeapon(number) {
+      const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };
+      if (score >= requiredPoints[number]) selectedWeapon = number;
+    }
+
+    function useAfterburner() {
+      const available = Math.floor(score / 10) - boostsUsed;
+      if (!paused && player.type === "plane" && available > 0 && boostTime <= 0) {
+        boostsUsed++;
+        boostTime = 1.25;
+      }
+    }
+
+    function overlaps(a, b) {
+      return a.x < b.x + b.w && a.x + a.w > b.x &&
+             a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function damage(target, amount) {
+      target.hp = Math.max(0, target.hp - amount);
+    }
+
+    function spawnShot(x, y, vx, vy, damageAmount, team) {
+      const shot = { x, y, vx, vy, damage: damageAmount, w: 6, h: 12 };
+      (team === "blue" ? shots : enemyShots).push(shot);
+    }
+
+    function firePlayerWeapon() {
+      const cx = player.x + player.w / 2;
+      const cy = player.y;
+      const upgraded = score >= 40;
+
+      if (player.type === "plane") {
+        if (selectedWeapon === 4 && score >= 60) {
+          clearEnemies();
+        } else if (selectedWeapon === 3 && score >= 40) {
+          bombs.push({
+            x: cx - 8, y: cy + 10, w: 16, h: 20,
+            fuse: 0.6, owner: "blue", damage: 100, radius: 100
+          });
+        } else if (selectedWeapon === 2 && score >= 20) {
+          for (const vx of [-45, 0, 45]) {
+            spawnShot(cx - 3, cy, vx, -490, upgraded ? 55 : 40, "blue");
+          }
+        } else if (upgraded) {
+          for (const vx of [-55, 0, 55]) {
+            spawnShot(cx - 3, cy, vx, -490, 50, "blue");
+          }
+        } else {
+          spawnShot(cx - 3, cy, 0, -450, 35, "blue");
+        }
+        return;
+      }
+
+      if (selectedWeapon === 4 && score >= 60) {
+        clearEnemies();
+      } else if (selectedWeapon === 3 && score >= 40) {
+        bombs.push({
+          x: cx - 9, y: cy, w: 18, h: 22,
+          fuse: 0.8, owner: "blue", damage: 100, radius: 115
+        });
+      } else if (selectedWeapon === 2 && score >= 20) {
+        spawnShot(cx - 3, cy, 0, -500, 35, "blue");
+      } else {
+        spawnShot(cx - 4, cy, 0, -420,
+          player.type === "tank" ? 45 : 35, "blue");
+      }
+    }
+
+    function clearEnemies() {
+      score += enemies.filter(enemy => enemy.hp > 0).length;
+      enemies = [];
+      enemyShots = [];
+      bombs = bombs.filter(bomb => bomb.owner !== "red");
+    }
+
+    function explode(bomb) {
+      const radius = bomb.radius || (score >= 40 ? 105 : 90);
+      const cx = bomb.x + bomb.w / 2;
+      const cy = bomb.y + bomb.h / 2;
+
+      if (bomb.owner === "blue") {
+        for (const enemy of enemies) {
+          if (Math.hypot(enemy.x + enemy.w / 2 - cx, enemy.y + enemy.h / 2 - cy) < radius) {
+            damage(enemy, bomb.damage || 50);
+          }
+        }
+      } else {
+        for (const target of [player, wingman]) {
+          if (Math.hypot(target.x + target.w / 2 - cx, target.y + target.h / 2 - cy) < radius) {
+            damage(target, score >= 40 ? 60 : 50);
+          }
+        }
+      }
+
+      bomb.blast = { x: cx, y: cy, radius, time: 0.35 };
+    }
+
+    function update(dt) {
+      if (paused || gameOver) return;
+      clock += dt;
+      terrainOffset = (terrainOffset + 70 * dt) % 80;
+      boostTime = Math.max(0, boostTime - dt);
+
+      const dx = (keys.has("arrowright") || keys.has("d") ? 1 : 0) -
+                 (keys.has("arrowleft") || keys.has("a") ? 1 : 0);
+      const dy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) -
+                 (keys.has("arrowup") || keys.has("w") ? 1 : 0);
+      const speed = player.type === "plane" ? 265 :
+                    player.type === "tank" ? 155 : 205;
+
+      player.x += dx * speed * (boostTime > 0 ? 1.8 : 1) * dt;
+      player.y += dy * speed * (boostTime > 0 ? 1.8 : 1) * dt;
+      player.x = Math.max(0, Math.min(canvas.width - player.w, player.x));
+      player.y = Math.max(70, Math.min(canvas.height - player.h - 70, player.y));
+
+      const wingX = player.x - 52 + Math.sin(clock * 1.8) * 32;
+      const wingY = player.y + 8 + Math.sin(clock * 2.2) * 15;
+      wingman.x += (wingX - wingman.x) * Math.min(1, dt * 2.5);
+      wingman.y += (wingY - wingman.y) * Math.min(1, dt * 2.5);
+      wingman.x = Math.max(0, Math.min(canvas.width - wingman.w, wingman.x));
+      wingman.y = Math.max(55, Math.min(canvas.height - wingman.h - 60, wingman.y));
+
+      player.fire -= dt;
+      if (keys.has(" ") && player.fire <= 0) {
+        firePlayerWeapon();
+        player.fire = selectedWeapon === 2 ? 0.12 :
+                      selectedWeapon === 4 ? 1.5 :
+                      player.type === "tank" ? 0.65 : 0.3;
+      }
+
+      wingman.fire -= dt;
+      if (wingman.fire <= 0) {
+        spawnShot(wingman.x + wingman.w / 2 - 3, wingman.y, 0, -430,
+          score >= 40 ? 50 : 35, "blue");
+        wingman.fire = score >= 40 ? 0.3 : 0.48;
+      }
+
+      const faster = score >= 20;
+      spawnTimer += dt;
+      if (spawnTimer >= (faster ? 0.72 : 1.15)) {
+        spawnTimer = 0;
+        const type = player.type;
+        const size = type === "plane" ? [42, 58] :
+                     type === "tank" ? [46, 48] : [28, 38];
+        enemies.push({
+          type,
+          x: Math.random() * (canvas.width - size[0]),
+          y: -size[1],
+          w: size[0], h: size[1],
+          hp: type === "plane" ? 45 : 35,
+          speed: faster ? 100 + Math.random() * 40 : 65 + Math.random() * 30,
+          fire: 1 + Math.random() * 1.4,
+          bomb: 3 + Math.random() * 2
+        });
+      }
+
+      // Background tanks fight each other but cannot damage the player.
+      for (const tank of backgroundTanks) {
+        tank.x += tank.direction * 9 * dt;
+        if (tank.x < 5 || tank.x > canvas.width - 35) tank.direction *= -1;
+        tank.fire -= dt;
+        if (tank.fire <= 0) {
+          const enemyTeam = tank.team === "blue" ? "red" : "blue";
+          const target = backgroundTanks.find(other => other.team === enemyTeam);
+          if (target) {
+            tracers.push({
+              x: tank.x + 15, y: tank.y,
+              tx: target.x + 15, ty: target.y,
+              time: 0.18,
+              color: tank.team === "blue" ? "#8de1ff" : "#ff9c8b"
+            });
+          }
+          tank.fire = 1.3 + Math.random() * 1.8;
+        }
+      }
+      tracers.forEach(tracer => tracer.time -= dt);
+      tracers = tracers.filter(tracer => tracer.time > 0);
+
+      for (const enemy of enemies) {
+        enemy.y += enemy.speed * dt;
+        enemy.fire -= dt;
+        enemy.bomb -= dt;
+
+        if (enemy.fire <= 0) {
+          const upgraded = score >= 40;
+          const spread = upgraded ? [-55, 0, 55] : [0];
+          for (const vx of spread) {
+            spawnShot(enemy.x + enemy.w / 2 - 3, enemy.y + enemy.h,
+              vx, upgraded ? 230 : 165, upgraded ? 20 : 10, "red");
+          }
+          enemy.fire = upgraded ? 1.2 : 2;
+        }
+
+        if (enemy.bomb <= 0 && player.type !== "plane") {
+          bombs.push({
+            x: enemy.x + enemy.w / 2 - 7,
+            y: enemy.y + enemy.h / 2,
+            w: 14, h: 18, fuse: 1.1, owner: "red"
+          });
+          enemy.bomb = score >= 40 ? 3 : 4.5;
+        }
+      }
+
+      for (const shot of [...shots, ...enemyShots]) {
+        shot.x += shot.vx * dt;
+        shot.y += shot.vy * dt;
+      }
+
+      for (const bomb of bombs) {
+        bomb.y += bomb.owner === "red" ? 135 * dt : 220 * dt;
+        bomb.fuse -= dt;
+        if (bomb.fuse <= 0 && !bomb.blast) {
+          explode(bomb);
+          bomb.exploded = true;
+        }
+        if (bomb.blast) bomb.blast.time -= dt;
+      }
+      bombs = bombs.filter(bomb =>
+        !bomb.exploded || (bomb.blast && bomb.blast.time > 0)
+      );
+
+      for (const shot of shots) {
+        const enemy = enemies.find(candidate =>
+          candidate.hp > 0 && overlaps(shot, candidate)
+        );
+        if (enemy) {
+          damage(enemy, shot.damage);
+          shot.hit = true;
+          if (enemy.hp <= 0) score++;
+        }
+      }
+      shots = shots.filter(shot =>
+        !shot.hit && shot.y > -20 && shot.x > -20 && shot.x < canvas.width + 20
+      );
+
+      const playerBox = {
+        x: player.x + 5, y: player.y + 5,
+        w: player.w - 10, h: player.h - 10
+      };
+      const wingBox = {
+        x: wingman.x + 5, y: wingman.y + 5,
+        w: wingman.w - 10, h: wingman.h - 10
+      };
+
+      for (const shot of enemyShots) {
+        if (overlaps(shot, playerBox)) {
+          damage(player, shot.damage);
+          shot.hit = true;
+        } else if (overlaps(shot, wingBox)) {
+          damage(wingman, shot.damage);
+          shot.hit = true;
+        }
+      }
+      enemyShots = enemyShots.filter(shot =>
+        !shot.hit && shot.y < canvas.height + 20
+      );
+
+      for (const enemy of enemies) {
+        if (enemy.hp > 0 && overlaps(enemy, playerBox)) {
+          damage(player, 20);
+          enemy.hp = 0;
+        } else if (enemy.hp > 0 && overlaps(enemy, wingBox)) {
+          damage(wingman, 20);
+          enemy.hp = 0;
+        }
+      }
+
+      enemies = enemies.filter(enemy =>
+        enemy.hp > 0 && enemy.y < canvas.height + 20
+      );
+      if (player.hp <= 0 || wingman.hp <= 0) gameOver = true;
+    }
+
+    function drawTerrain() {
+      ctx.fillStyle = "#566247";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let y = -80 + terrainOffset; y < canvas.height + 80; y += 80) {
+        ctx.fillStyle = "#68734e";
+        ctx.fillRect(0, y, canvas.width, 40);
+        ctx.fillStyle = "#4b5841";
+        ctx.fillRect(0, y + 40, canvas.width, 40);
+        ctx.fillStyle = "#7b7653";
+        ctx.fillRect(0, y + 38, canvas.width, 3);
+
+        for (let x = 25; x < canvas.width; x += 95) {
+          ctx.fillStyle = "#354532";
+          ctx.beginPath();
+          ctx.ellipse(
+            x + Math.sin(x * 13 + y * 0.3) * 12,
+            y + 22, 7, 3, 0.4, 0, Math.PI * 2
+          );
+          ctx.fill();
+        }
+      }
+    }
+
+    function drawPlane(x, y, w, h, team, facingDown = false, engine = false) {
+      ctx.save();
+      ctx.translate(x + w / 2, y + h / 2);
+      if (facingDown) ctx.rotate(Math.PI);
+
+      const blue = team === "blue";
+      const body = blue ? "#69c8e8" : "#df5c61";
+      const wing = blue ? "#287ca8" : "#963f45";
+      ctx.strokeStyle = blue ? "#d9f4ff" : "#ffe0df";
+      ctx.lineWidth = 2;
+
+      if (engine) {
+        ctx.fillStyle = boostTime > 0 ? "#fff08a" : "#ff9c4a";
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.11, h * 0.37);
+        ctx.lineTo(0, h * (boostTime > 0 ? 0.65 : 0.56));
+        ctx.lineTo(w * 0.11, h * 0.37);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = wing;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.12, -h * 0.02);
+      ctx.lineTo(-w * 0.5, h * 0.18);
+      ctx.lineTo(-w * 0.42, h * 0.34);
+      ctx.lineTo(-w * 0.1, h * 0.22);
+      ctx.lineTo(w * 0.1, h * 0.22);
+      ctx.lineTo(w * 0.42, h * 0.34);
+      ctx.lineTo(w * 0.5, h * 0.18);
+      ctx.lineTo(w * 0.12, -h * 0.02);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = body;
+      ctx.beginPath();
+      ctx.moveTo(0, -h * 0.5);
+      ctx.quadraticCurveTo(w * 0.14, -h * 0.34, w * 0.1, h * 0.34);
+      ctx.lineTo(0, h * 0.47);
+      ctx.lineTo(-w * 0.1, h * 0.34);
+      ctx.quadraticCurveTo(-w * 0.14, -h * 0.34, 0, -h * 0.5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = blue ? "#c9f3ff" : "#ffd3bd";
+      ctx.beginPath();
+      ctx.ellipse(0, -h * 0.12, w * 0.1, h * 0.16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawHuman(x, y, w, h, team) {
+      ctx.save();
+      ctx.translate(x + w / 2, y + h / 2);
+      ctx.fillStyle = team === "blue" ? "#3d8fc2" : "#ba414b";
+      ctx.strokeStyle = "#252b2b";
+      ctx.lineWidth = 3;
+
+      ctx.fillRect(-w * 0.42, -h * 0.08, w * 0.84, h * 0.47);
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.34, h * 0.22);
+      ctx.lineTo(-w * 0.4, h * 0.48);
+      ctx.moveTo(w * 0.34, h * 0.22);
+      ctx.lineTo(w * 0.4, h * 0.48);
+      ctx.moveTo(-w * 0.34, -h * 0.02);
+      ctx.lineTo(-w * 0.52, h * 0.14);
+      ctx.moveTo(w * 0.34, -h * 0.02);
+      ctx.lineTo(w * 0.52, h * 0.12);
+      ctx.stroke();
+
+      ctx.fillStyle = "#d5b68b";
+      ctx.beginPath();
+      ctx.arc(0, -h * 0.27, w * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#d7d9ca";
+      ctx.fillRect(-w * 0.09, -h * 0.48, w * 0.55, 4);
+      ctx.restore();
+    }
+
+    function drawTank(x, y, w, h, team) {
+      ctx.save();
+      ctx.translate(x + w / 2, y + h / 2);
+      ctx.fillStyle = "#292f2c";
+      ctx.fillRect(-w / 2, -h * 0.4, w, h * 0.8);
+      ctx.fillStyle = team === "blue" ? "#527d61" : "#a44945";
+      ctx.fillRect(-w * 0.38, -h * 0.34, w * 0.76, h * 0.68);
+      ctx.fillStyle = team === "blue" ? "#6d9a72" : "#c15a50";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, w * 0.28, h * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#303431";
+      ctx.fillRect(-3, -h * 0.52, 6, h * 0.48);
+      ctx.restore();
+    }
+
+    function drawUnit(unit, team, enemy = false) {
+      if (unit.type === "plane") {
+        drawPlane(unit.x, unit.y, unit.w, unit.h, team, enemy, team === "blue");
+      } else if (unit.type === "tank") {
+        drawTank(unit.x, unit.y, unit.w, unit.h, team);
+      } else {
+        drawHuman(unit.x, unit.y, unit.w, unit.h, team);
+      }
+    }
+
+    function healthBar(x, y, width, hp, maxHp = 100) {
+      ctx.fillStyle = "#302c2c";
+      ctx.fillRect(x, y, width, 7);
+      ctx.fillStyle = hp > maxHp * 0.5 ? "#5ee28b" :
+                      hp > maxHp * 0.25 ? "#ffd166" : "#ff5964";
+      ctx.fillRect(x, y, width * Math.max(0, hp) / maxHp, 7);
+    }
+
+    function draw() {
+      drawTerrain();
+
+      // Background tanks fight each other but cannot damage the player.
+      for (const tank of backgroundTanks) {
+        drawTank(tank.x, tank.y, 32, 28, tank.team);
+      }
+      for (const tracer of tracers) {
+        ctx.strokeStyle = tracer.color;
+        ctx.globalAlpha = Math.min(1, tracer.time / 0.18);
+        ctx.beginPath();
+        ctx.moveTo(tracer.x, tracer.y);
+        ctx.lineTo(tracer.tx, tracer.ty);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      drawUnit(wingman, "blue");
+      drawUnit(player, "blue");
+      for (const enemy of enemies) {
+        drawUnit(enemy, "red", true);
+        healthBar(enemy.x, enemy.y - 9, enemy.w, enemy.hp);
+      }
+
+      ctx.fillStyle = "#fff28a";
+      for (const shot of shots) ctx.fillRect(shot.x, shot.y, shot.w, shot.h);
+      ctx.fillStyle = "#ff907e";
+      for (const shot of enemyShots) ctx.fillRect(shot.x, shot.y, shot.w, shot.h);
+
+      for (const bomb of bombs) {
+        ctx.fillStyle = bomb.owner === "red" ? "#ee6f61" : "#343b4d";
+        ctx.fillRect(bomb.x, bomb.y, bomb.w, bomb.h);
+        if (bomb.blast) {
+          ctx.beginPath();
+          ctx.arc(
+            bomb.blast.x, bomb.blast.y,
+            bomb.blast.radius * (1 - bomb.blast.time / 0.35),
+            0, Math.PI * 2
+          );
+          ctx.fillStyle = "#ffae4870";
+          ctx.fill();
+        }
+      }
+
+      ctx.fillStyle = "white";
+      ctx.font = "15px sans-serif";
+      ctx.fillText(`Score: ${score}   Mode: ${player.type.toUpperCase()}`, 12, 23);
+      ctx.fillText(`Weapon ${selectedWeapon}: ${weaponName()}`, 12, 44);
+      ctx.font = "12px sans-serif";
+      ctx.fillText(weaponStatus(), 12, 62);
+
+      ctx.font = "13px sans-serif";
+      ctx.fillStyle = "white";
+      ctx.fillText(`WINGMAN ${Math.ceil(wingman.hp)} HP`, 14, canvas.height - 25);
+      healthBar(14, canvas.height - 18, 120, wingman.hp);
+      ctx.fillText(`PLAYER ${Math.ceil(player.hp)} HP`, canvas.width - 144, canvas.height - 25);
+      healthBar(canvas.width - 144, canvas.height - 18, 130, player.hp, 200);
+
+      if (player.type === "plane") {
+        ctx.fillText(
+          `Afterburners: ${Math.max(0, Math.floor(score / 10) - boostsUsed)}`,
+          12, canvas.height - 82
+        );
+      }
+
+      if (gameOver) {
+        ctx.fillStyle = "#000b";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "white";
+        ctx.textAlign = "center";
+        ctx.font = "32px sans-serif";
+        ctx.fillText(player.hp <= 0 ? "Player Down!" : "Wingman Down!", canvas.width / 2, 290);
+        ctx.font = "18px sans-serif";
+        ctx.fillText("Press R to restart", canvas.width / 2, 325);
+        ctx.textAlign = "left";
+      }
+    }
+
+    function weaponName() {
+      const names = player.type === "plane"
+        ? ["", "Cannon", "Rapid fire", "Bomb", "Airstrike"]
+        : ["", "Pistol", "Rapid fire", "Grenade", "Field bomb"];
+      return names[selectedWeapon];
+    }
+
+    function weaponStatus() {
+      const labels = player.type === "plane"
+        ? ["1 Cannon", "2 Rapid fire: 20", "3 Bomb: 40", "4 Airstrike: 60"]
+        : ["1 Pistol", "2 Rapid fire: 20", "3 Grenade: 40", "4 Field bomb: 60"];
+      const unlocks = [0, 20, 40, 60];
+      return labels.map((label, index) =>
+        `${label}${score < unlocks[index] ? " (locked)" : ""}`
+      ).join("  |  ");
+    }
+
+    function frame(time) {
+      const dt = Math.min((time - (lastTime || time)) / 1000, 0.05);
+      lastTime = time;
+      update(dt);
+      draw();
+      requestAnimationFrame(frame);
+    }
+
+    reset();
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

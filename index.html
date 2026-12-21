@@ -41,11 +41,14 @@
     }
     #menu.open { display: flex; }
     #panel {
-      width: 290px;
+      width: 390px;
+      max-height: calc(100% - 24px);
+      overflow-y: auto;
       padding: 18px;
       border: 1px solid #91a4bb;
       border-radius: 10px;
       background: #1b2940;
+      box-sizing: border-box;
     }
     button {
       display: block;
@@ -123,7 +126,73 @@
       display: none;
     }
     body.touch-device #panel {
-      width: min(290px, calc(100vw - 56px));
+      width: min(390px, calc(100vw - 56px));
+    }
+    .shop-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .shop-header h2 { margin: 0; }
+    #points {
+      color: #ffd166;
+      font-weight: bold;
+      white-space: nowrap;
+    }
+    #level-status {
+      margin: 4px 0 12px;
+      color: #c5d2e3;
+    }
+    .shop-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .shop-tabs button {
+      margin: 0;
+      background: #26364f;
+    }
+    .shop-tabs button.active {
+      background: #58a8d7;
+    }
+    .shop-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 10px 0;
+    }
+    .shop-item {
+      min-height: 112px;
+      padding: 10px;
+      border: 1px solid #40566f;
+      border-radius: 8px;
+      background: #22334d;
+      text-align: left;
+    }
+    .shop-item strong,
+    .shop-item span {
+      display: block;
+    }
+    .shop-item span {
+      margin: 5px 0;
+      color: #c5d2e3;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .shop-item button {
+      margin: 8px 0 0;
+      padding: 7px;
+      font-size: 13px;
+    }
+    .shop-item button:disabled {
+      background: #59677a;
+      cursor: default;
+    }
+    #resume {
+      margin-top: 12px;
+      background: #36a269;
     }
     @media (max-height: 700px) and (orientation: landscape) {
       body { align-items: start; }
@@ -154,12 +223,21 @@
     </div>
     <div id="menu" class="open">
       <div id="panel">
-        <h2>Battlefield</h2>
-        <p>Aircraft: Plane</p>
-        <button id="resume">Resume game</button>
+        <div class="shop-header">
+          <h2>Home Hangar</h2>
+          <span id="points">0 Points</span>
+        </div>
+        <p id="level-status">Level 1/100</p>
+        <div class="shop-tabs" aria-label="Hangar categories">
+          <button type="button" class="active" data-shop-tab="guns">Guns</button>
+          <button type="button" data-shop-tab="planes">Planes</button>
+        </div>
+        <div id="guns-shop" class="shop-grid"></div>
+        <div id="planes-shop" class="shop-grid" style="display:none"></div>
+        <button id="resume">Play</button>
         <p id="hint">
           WASD/arrows move · Space fires · P pauses<br>
-          Weapons: 1, 2 (20 pts), 3 (40 pts), 4 (60 pts)<br>
+          Select owned weapons with keys 1-4<br>
           Plane afterburner: Shift · Wingman mode: E
         </p>
       </div>
@@ -172,6 +250,23 @@
     const menu = document.querySelector("#menu");
     const keys = new Set();
     const MAX_LEVEL = 100;
+    const SAVE_KEY = "battlefieldHangarSave";
+    const WEAPONS = [
+      { id: 1, name: "Cannon", price: 0, detail: "Balanced straight-shot cannon" },
+      { id: 2, name: "Rapid Fire", price: 20, detail: "Fast spread of three shots" },
+      { id: 3, name: "Bomb", price: 40, detail: "Area damage at the target" },
+      { id: 4, name: "Airstrike", price: 60, detail: "Clears normal enemies" }
+    ];
+    const PLANES = [
+      { id: "falcon", name: "Falcon", price: 0, hp: 200, speed: 265,
+        detail: "Starter · Balanced", body: "#69c8e8", wing: "#287ca8" },
+      { id: "raptor", name: "Raptor", price: 35, hp: 180, speed: 315,
+        detail: "Fast · 180 HP", body: "#f2c94c", wing: "#a87524" },
+      { id: "spectre", name: "Spectre", price: 55, hp: 260, speed: 230,
+        detail: "Armored · 260 HP", body: "#b68cff", wing: "#6447a3" },
+      { id: "striker", name: "Striker", price: 80, hp: 220, speed: 285,
+        detail: "All-round · 220 HP", body: "#78d66a", wing: "#3f8f44" }
+    ];
     const touchCapable = navigator.maxTouchPoints > 0 ||
       matchMedia("(pointer: coarse)").matches;
     document.body.classList.toggle("touch-device", touchCapable);
@@ -183,7 +278,52 @@
     let chaosMeter, chaosTime, chaosHazardTimer, mutator, mutatorTime;
     let mutatorTimer, combo, comboTime, nextAidScore, announcement, announcementTime;
     let bossScoreNext, wingmanMode;
+    let ownedWeapons, ownedPlanes, selectedPlane;
     let audioContext, masterGain, engineOscillator, engineGain, noiseBuffer;
+
+    function loadSave() {
+      const defaults = {
+        score: 0,
+        level: 1,
+        ownedWeapons: [1],
+        ownedPlanes: ["falcon"],
+        selectedWeapon: 1,
+        selectedPlane: "falcon"
+      };
+      try {
+        const saved = JSON.parse(localStorage.getItem(SAVE_KEY));
+        if (!saved) return defaults;
+        return {
+          score: Number.isFinite(saved.score) ? Math.max(0, saved.score) : 0,
+          level: Number.isFinite(saved.level) ?
+            Math.max(1, Math.min(MAX_LEVEL, saved.level)) : 1,
+          ownedWeapons: Array.isArray(saved.ownedWeapons) ?
+            [...new Set(saved.ownedWeapons.map(Number).filter(value =>
+              WEAPONS.some(weapon => weapon.id === value)))] : [1],
+          ownedPlanes: Array.isArray(saved.ownedPlanes) ?
+            [...new Set(saved.ownedPlanes.filter(value =>
+              PLANES.some(plane => plane.id === value)))] : ["falcon"],
+          selectedWeapon: WEAPONS.some(weapon => weapon.id === saved.selectedWeapon) ?
+            saved.selectedWeapon : 1,
+          selectedPlane: PLANES.some(plane => plane.id === saved.selectedPlane) ?
+            saved.selectedPlane : "falcon"
+        };
+      } catch {
+        return defaults;
+      }
+    }
+
+    function saveState() {
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        score, level,
+        ownedWeapons, ownedPlanes,
+        selectedWeapon, selectedPlane
+      }));
+    }
+
+    function getSelectedPlane() {
+      return PLANES.find(plane => plane.id === selectedPlane) || PLANES[0];
+    }
 
     function ensureAudio() {
       if (!audioContext) {
@@ -301,16 +441,26 @@
 
     function makeActor(x, y, team = "blue") {
       const size = [42, 58];
+      const plane = team === "blue" ? getSelectedPlane() : null;
       return {
         type: "plane", x, y, w: size[0], h: size[1],
-        team, hp: 100, fire: 0
+        team, planeId: plane ? plane.id : "enemy", hp: team === "blue" ? (plane?.hp || 100) : 100, fire: 0
       };
     }
 
     function reset() {
+      const saved = loadSave();
+      score = saved.score;
+      level = saved.level;
+      ownedWeapons = saved.ownedWeapons.includes(1) ? saved.ownedWeapons : [1, ...saved.ownedWeapons];
+      ownedPlanes = saved.ownedPlanes.includes("falcon") ? saved.ownedPlanes : ["falcon", ...saved.ownedPlanes];
+      selectedWeapon = ownedWeapons.includes(saved.selectedWeapon) ? saved.selectedWeapon : 1;
+      selectedPlane = ownedPlanes.includes(saved.selectedPlane) ? saved.selectedPlane : "falcon";
+
       player = makeActor(220, 500);
-      player.hp = 200;
+      player.hp = getSelectedPlane().hp;
       wingman = makeActor(150, 485);
+      wingman.hp = 100;
       enemies = [];
       shots = [];
       enemyShots = [];
@@ -327,17 +477,14 @@
       asteroidTimer = 2 + Math.random() * 3;
 
 
-      score = 0;
       clock = 0;
       spawnTimer = 0;
       lastTime = 0;
       paused = true;
       gameOver = false;
       victory = false;
-      level = 1;
       boostsUsed = 0;
       boostTime = 0;
-      selectedWeapon = 1;
       chaosMeter = 0;
       chaosTime = 0;
       chaosHazardTimer = 0;
@@ -346,13 +493,97 @@
       mutatorTimer = 30;
       combo = 0;
       comboTime = 0;
-      nextAidScore = 10;
+      nextAidScore = Math.floor(score / 10) * 10 + 10;
       announcement = "";
       announcementTime = 0;
-      bossScoreNext = 50;
+      bossScoreNext = Math.floor(score / 50) * 50 + 50;
       wingmanMode = "ORBIT";
       menu.classList.add("open");
       syncEngineAudio();
+      renderShop();
+    }
+
+    function renderShop() {
+      document.querySelector("#points").textContent =
+        `${Math.max(0, Math.floor(score))} Points`;
+      document.querySelector("#level-status").textContent =
+        `Level ${level}/${MAX_LEVEL} · ${ownedWeapons.length} guns owned · ${ownedPlanes.length} planes owned`;
+
+      document.querySelector("#guns-shop").innerHTML = WEAPONS.map(weapon => {
+        const owned = ownedWeapons.includes(weapon.id);
+        const selected = selectedWeapon === weapon.id;
+        return `
+          <div class="shop-item">
+            <strong>${weapon.name}</strong>
+            <span>${weapon.detail}</span>
+            <span>${owned ? (selected ? "Equipped" : "Owned") : `${weapon.price} Points`}</span>
+            <button type="button" data-buy-weapon="${weapon.id}" ${owned && selected ? "disabled" : ""}>
+              ${owned ? "Equip" : "Buy"}
+            </button>
+          </div>`;
+      }).join("");
+
+      document.querySelector("#planes-shop").innerHTML = PLANES.map(plane => {
+        const owned = ownedPlanes.includes(plane.id);
+        const selected = selectedPlane === plane.id;
+        return `
+          <div class="shop-item">
+            <strong>${plane.name}</strong>
+            <span>${plane.detail}</span>
+            <span>${owned ? (selected ? "Equipped" : "Owned") : `${plane.price} Points`}</span>
+            <button type="button" data-buy-plane="${plane.id}" ${owned && selected ? "disabled" : ""}>
+              ${owned ? "Equip" : "Buy"}
+            </button>
+          </div>`;
+      }).join("");
+
+      document.querySelectorAll("[data-buy-weapon]").forEach(button => {
+        button.addEventListener("click", () => {
+          purchaseWeapon(Number(button.dataset.buyWeapon));
+        });
+      });
+      document.querySelectorAll("[data-buy-plane]").forEach(button => {
+        button.addEventListener("click", () => {
+          purchasePlane(button.dataset.buyPlane);
+        });
+      });
+    }
+
+    function purchaseWeapon(number) {
+      const weapon = WEAPONS.find(item => item.id === number);
+      if (!weapon) return;
+      if (!ownedWeapons.includes(number)) {
+        if (score < weapon.price) {
+          showAnnouncement("NOT ENOUGH POINTS");
+          return;
+        }
+        score -= weapon.price;
+        ownedWeapons.push(number);
+      }
+      selectedWeapon = number;
+      saveState();
+      renderShop();
+    }
+
+    function purchasePlane(id) {
+      const plane = PLANES.find(item => item.id === id);
+      if (!plane) return;
+      if (!ownedPlanes.includes(id)) {
+        if (score < plane.price) {
+          showAnnouncement("NOT ENOUGH POINTS");
+          return;
+        }
+        score -= plane.price;
+        ownedPlanes.push(id);
+      }
+      selectedPlane = id;
+      const selected = getSelectedPlane();
+      player.w = 42;
+      player.h = 58;
+      player.hp = selected.hp;
+      player.planeId = id;
+      saveState();
+      renderShop();
     }
 
     const touchButtons = document.querySelectorAll("#touch-controls button");
@@ -381,10 +612,9 @@
           event.preventDefault();
           ensureAudio();
           if (button.dataset.action === "weapon") {
-            const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };
             for (let offset = 1; offset <= 4; offset++) {
               const number = (selectedWeapon - 1 + offset) % 4 + 1;
-              if (score >= requiredPoints[number]) {
+              if (ownedWeapons.includes(number)) {
                 chooseWeapon(number);
                 break;
               }
@@ -404,11 +634,24 @@
       togglePause(false);
     });
 
+    document.querySelectorAll("[data-shop-tab]").forEach(button => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll("[data-shop-tab]").forEach(tab =>
+          tab.classList.toggle("active", tab === button)
+        );
+        document.querySelector("#guns-shop").style.display =
+          button.dataset.shopTab === "guns" ? "grid" : "none";
+        document.querySelector("#planes-shop").style.display =
+          button.dataset.shopTab === "planes" ? "grid" : "none";
+      });
+    });
+
     function togglePause(value = !paused) {
       if (gameOver) return;
       paused = value;
       menu.classList.toggle("open", paused);
       keys.clear();
+      if (paused) renderShop();
       syncEngineAudio();
     }
 
@@ -440,8 +683,11 @@
     addEventListener("blur", () => keys.clear());
 
     function chooseWeapon(number) {
-      const requiredPoints = { 1: 0, 2: 20, 3: 40, 4: 60 };
-      if (score >= requiredPoints[number]) selectedWeapon = number;
+      if (ownedWeapons.includes(number)) {
+        selectedWeapon = number;
+        saveState();
+        renderShop();
+      }
     }
 
     function useAfterburner() {
@@ -477,11 +723,13 @@
             level = Math.min(MAX_LEVEL, level + 1);
             showAnnouncement(`LEVEL ${level}`);
           }
+          score += 25;
         }
         combo = comboTime > 0 ? combo + 1 : 1;
         comboTime = 2.5;
         const reward = mutator === "DOUBLE SCORE" ? 2 : 1;
         score += reward;
+        saveState();
         chaosMeter = Math.min(100, chaosMeter + 12);
         if (score >= nextAidScore) {
           spawnFirstAid();
@@ -501,14 +749,14 @@
       const upgraded = score >= 40;
       playBulletSound();
 
-      if (selectedWeapon === 4 && score >= 60) {
+      if (selectedWeapon === 4 && ownedWeapons.includes(4)) {
         clearEnemies();
-      } else if (selectedWeapon === 3 && score >= 40) {
+      } else if (selectedWeapon === 3 && ownedWeapons.includes(3)) {
         bombs.push({
           x: cx - 8, y: cy + 10, w: 16, h: 20,
           fuse: 0.6, owner: "blue", damage: 100, radius: 100
         });
-      } else if (selectedWeapon === 2 && score >= 20) {
+      } else if (selectedWeapon === 2 && ownedWeapons.includes(2)) {
         for (const vx of [-45, 0, 45]) {
           spawnShot(cx - 3, cy, vx, -490, upgraded ? 55 : 40, "blue");
         }
@@ -615,10 +863,11 @@
       for (const aid of firstAidBoxes) {
         aid.y += 24 * dt;
         aid.life -= dt;
-        const target = overlaps(aid, player) && player.hp < 200 ? player :
+        const playerMaxHp = getSelectedPlane().hp;
+        const target = overlaps(aid, player) && player.hp < playerMaxHp ? player :
                        overlaps(aid, wingman) && wingman.hp < 100 ? wingman : null;
         if (target) {
-          const healed = Math.min(50, (target === player ? 200 : 100) - target.hp);
+          const healed = Math.min(50, (target === player ? playerMaxHp : 100) - target.hp);
           target.hp += healed;
           aid.collected = true;
           showAnnouncement(`${target === player ? "PLAYER" : "WINGMAN"} +${healed} HP`);
@@ -637,7 +886,7 @@
       const reversed = mutator === "REVERSE CONTROLS";
       const moveX = reversed ? -dx : dx;
       const moveY = reversed ? -dy : dy;
-      const speed = 265;
+      const speed = getSelectedPlane().speed;
 
       player.x += moveX * speed * (boostTime > 0 ? 1.8 : 1) * dt;
       player.y += moveY * speed * (boostTime > 0 ? 1.8 : 1) * dt;
@@ -1011,14 +1260,15 @@
       ctx.restore();
     }
 
-    function drawPlane(x, y, w, h, team, facingDown = false, engine = false) {
+    function drawPlane(x, y, w, h, team, facingDown = false, engine = false, planeId = "enemy") {
       ctx.save();
       ctx.translate(x + w / 2, y + h / 2);
       if (facingDown) ctx.rotate(Math.PI);
 
       const blue = team === "blue";
-      const body = blue ? "#69c8e8" : "#df5c61";
-      const wing = blue ? "#287ca8" : "#963f45";
+      const selectedPlaneStyle = PLANES.find(plane => plane.id === planeId);
+      const body = blue ? (selectedPlaneStyle?.body || "#69c8e8") : "#df5c61";
+      const wing = blue ? (selectedPlaneStyle?.wing || "#287ca8") : "#963f45";
       ctx.strokeStyle = blue ? "#d9f4ff" : "#ffe0df";
       ctx.lineWidth = 2;
 
@@ -1063,7 +1313,8 @@
     }
 
     function drawUnit(unit, team, enemy = false) {
-      drawPlane(unit.x, unit.y, unit.w, unit.h, team, enemy, team === "blue");
+      drawPlane(unit.x, unit.y, unit.w, unit.h, team, enemy,
+        team === "blue", unit.planeId || "enemy");
     }
 
     function drawEnemyDetails(enemy) {
@@ -1224,7 +1475,7 @@
       ctx.fillStyle = "white";
       ctx.font = "15px sans-serif";
       ctx.fillText(
-        `Score: ${score}   Level: ${level}/${MAX_LEVEL}   Unit: PLANE`,
+        `Points: ${Math.floor(score)}   Level: ${level}/${MAX_LEVEL}   Unit: ${getSelectedPlane().name.toUpperCase()}`,
         12, 23
       );
       ctx.fillText(`Weapon ${selectedWeapon}: ${weaponName()}`, 12, 44);
@@ -1265,7 +1516,7 @@
       ctx.fillText(wingmanMode, 14, canvas.height - 92);
       ctx.font = "13px sans-serif";
       ctx.fillText(`PLAYER ${Math.ceil(player.hp)} HP`, canvas.width - 144, canvas.height - 25);
-      healthBar(canvas.width - 144, canvas.height - 18, 130, player.hp, 200);
+      healthBar(canvas.width - 144, canvas.height - 18, 130, player.hp, getSelectedPlane().hp);
 
       ctx.fillText(
         `Afterburners: ${Math.max(0, Math.floor(score / 10) - boostsUsed)}`,
@@ -1302,13 +1553,12 @@
     function weaponStatus() {
       const labels = [
         "1 Cannon",
-        "2 Rapid fire: 20",
-        "3 Bomb: 40",
-        "4 Airstrike: 60"
+        "2 Rapid fire",
+        "3 Bomb",
+        "4 Airstrike"
       ];
-      const unlocks = [0, 20, 40, 60];
       return labels.map((label, index) =>
-        `${label}${score < unlocks[index] ? " (locked)" : ""}`
+        `${label}${ownedWeapons.includes(index + 1) ? " (owned)" : " (locked)"}`
       ).join("  |  ");
     }
 

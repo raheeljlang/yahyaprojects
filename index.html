@@ -7,9 +7,9 @@
   <style>
     body {
       margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
       background: #101827;
       color: white;
       font: 16px sans-serif;
@@ -19,14 +19,16 @@
       user-select: none;
     }
     #wrap {
-      position: relative;
-      width: min(480px, calc(100vw - 16px));
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
     }
     canvas {
       display: block;
       width: 100%;
-      height: auto;
-      aspect-ratio: 3 / 4;
+      height: 100%;
       border: 2px solid #718096;
       box-sizing: border-box;
     }
@@ -36,13 +38,18 @@
       display: none;
       align-items: center;
       justify-content: center;
+      padding: max(12px, env(safe-area-inset-top))
+        max(12px, env(safe-area-inset-right))
+        max(12px, env(safe-area-inset-bottom))
+        max(12px, env(safe-area-inset-left));
       background: #101827dd;
       text-align: center;
+      box-sizing: border-box;
     }
     #menu.open { display: flex; }
     #panel {
-      width: 390px;
-      max-height: calc(100% - 24px);
+      width: min(420px, 100%);
+      max-height: 100%;
       overflow-y: auto;
       padding: 18px;
       border: 1px solid #91a4bb;
@@ -67,9 +74,9 @@
     #touch-controls {
       display: none;
       position: absolute;
-      left: 8px;
-      right: 8px;
-      bottom: 8px;
+      left: max(8px, env(safe-area-inset-left));
+      right: max(8px, env(safe-area-inset-right));
+      bottom: max(8px, env(safe-area-inset-bottom));
       align-items: end;
       justify-content: space-between;
       pointer-events: none;
@@ -93,8 +100,8 @@
     }
     #dpad {
       display: grid;
-      grid-template-columns: repeat(3, 52px);
-      grid-template-rows: repeat(3, 52px);
+      grid-template-columns: repeat(3, clamp(42px, 10vw, 52px));
+      grid-template-rows: repeat(3, clamp(42px, 10vw, 52px));
       opacity: 0.92;
     }
     #dpad [data-key="arrowup"] { grid-column: 2; grid-row: 1; }
@@ -103,18 +110,18 @@
     #dpad [data-key="arrowright"] { grid-column: 3; grid-row: 2; }
     #action-controls {
       display: grid;
-      grid-template-columns: repeat(2, 52px);
-      grid-template-rows: repeat(2, 52px);
+      grid-template-columns: repeat(2, clamp(42px, 10vw, 52px));
+      grid-template-rows: repeat(2, clamp(42px, 10vw, 52px));
       gap: 2px;
     }
     #action-controls button {
-      width: 52px;
-      height: 52px;
+      width: clamp(42px, 10vw, 52px);
+      height: clamp(42px, 10vw, 52px);
       font-size: 12px;
     }
     #action-controls #touch-fire {
-      width: 62px;
-      height: 62px;
+      width: clamp(52px, 12vw, 62px);
+      height: clamp(52px, 12vw, 62px);
       border-radius: 50%;
       font-size: 14px;
       background: rgba(145, 50, 62, 0.9);
@@ -125,9 +132,7 @@
     body.touch-device #hint {
       display: none;
     }
-    body.touch-device #panel {
-      width: min(390px, calc(100vw - 56px));
-    }
+    body.touch-device #panel { width: min(420px, 100%); }
     .shop-header {
       display: flex;
       align-items: center;
@@ -195,12 +200,8 @@
       background: #36a269;
     }
     @media (max-height: 700px) and (orientation: landscape) {
-      body { align-items: start; }
-      #wrap { width: min(360px, calc(100vw - 16px)); }
-      #touch-controls button,
-      #dpad {
-        transform: scale(0.82);
-      }
+      #panel { width: min(520px, 100%); }
+      .shop-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
   </style>
 </head>

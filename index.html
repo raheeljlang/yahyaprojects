@@ -181,7 +181,6 @@
 
     let player, wingman, enemies, shots, enemyShots, bombs;
     let backgroundTanks, tracers, stars, asteroids, effects, firstAidBoxes;
-    let playerShield, wingmanShield;
     let score, clock, spawnTimer, lastTime, paused, gameOver, victory, level;
     let terrainOffset;
     let boostsUsed, boostTime, selectedWeapon, asteroidTimer;
@@ -370,8 +369,6 @@
       announcementTime = 0;
       bossScoreNext = 50;
       wingmanMode = "ORBIT";
-      playerShield = 0;
-      wingmanShield = 0;
       menu.classList.add("open");
       syncEngineAudio();
     }
@@ -521,11 +518,6 @@
           spawnFirstAid();
           nextAidScore += 10;
         }
-        if (combo > 0 && combo % 5 === 0) {
-          playerShield = 6;
-          wingmanShield = 6;
-          showAnnouncement(`SHIELD CHARGE`);
-        }
       }
     }
 
@@ -603,8 +595,7 @@
       } else {
         for (const target of [player, wingman]) {
           if (Math.hypot(target.x + target.w / 2 - cx, target.y + target.h / 2 - cy) < radius) {
-            const shielded = target === player ? playerShield > 0 : wingmanShield > 0;
-            if (!shielded) damage(target, bomb.damage || (score >= 40 ? 60 : 50));
+            damage(target, bomb.damage || (score >= 40 ? 60 : 50));
           }
         }
       }
@@ -668,8 +659,6 @@
       announcementTime = Math.max(0, announcementTime - dt);
       if (announcementTime <= 0) announcement = "";
       if (chaosMeter >= 100 && chaosTime <= 0) startChaos();
-      playerShield = Math.max(0, playerShield - dt);
-      wingmanShield = Math.max(0, wingmanShield - dt);
       terrainOffset = (terrainOffset + 70 * dt) % 80;
       boostTime = Math.max(0, boostTime - dt);
       syncEngineAudio();
@@ -950,12 +939,10 @@
 
       for (const shot of enemyShots) {
         if (overlaps(shot, playerBox)) {
-          if (playerShield <= 0) damage(player, shot.damage);
-          else addImpactEffect(player.x + player.w / 2, player.y + player.h / 2);
+          damage(player, shot.damage);
           shot.hit = true;
         } else if (overlaps(shot, wingBox)) {
-          if (wingmanShield <= 0) damage(wingman, shot.damage);
-          else addImpactEffect(wingman.x + wingman.w / 2, wingman.y + wingman.h / 2);
+          damage(wingman, shot.damage);
           shot.hit = true;
         }
       }
@@ -967,21 +954,21 @@
         if (enemy.hp > 0 && overlaps(enemy, playerBox)) {
           if (enemy.boss) {
             if (enemy.contactDamageCooldown <= 0) {
-              if (playerShield <= 0) damage(player, 45);
+              damage(player, 45);
               enemy.contactDamageCooldown = 1;
             }
           } else {
-            if (playerShield <= 0) damage(player, 20);
+            damage(player, 20);
             damageEnemy(enemy, enemy.hp);
           }
         } else if (enemy.hp > 0 && overlaps(enemy, wingBox)) {
           if (enemy.boss) {
             if (enemy.contactDamageCooldown <= 0) {
-              if (wingmanShield <= 0) damage(wingman, 45);
+              damage(wingman, 45);
               enemy.contactDamageCooldown = 1;
             }
           } else {
-            if (wingmanShield <= 0) damage(wingman, 20);
+            damage(wingman, 20);
             damageEnemy(enemy, enemy.hp);
           }
         }
@@ -1263,22 +1250,6 @@
 
       drawUnit(wingman, "blue");
       drawUnit(player, "blue");
-      if (wingmanShield > 0) {
-        ctx.strokeStyle = "#73f0ff";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(wingman.x + wingman.w / 2, wingman.y + wingman.h / 2,
-          Math.max(wingman.w, wingman.h) * 0.72, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (playerShield > 0) {
-        ctx.strokeStyle = "#73f0ff";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(player.x + player.w / 2, player.y + player.h / 2,
-          Math.max(player.w, player.h) * 0.72, 0, Math.PI * 2);
-        ctx.stroke();
-      }
       for (const enemy of enemies) {
         drawUnit(enemy, "red", true);
         if (enemy.boss) {

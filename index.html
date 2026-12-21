@@ -764,6 +764,7 @@
 
       const bossActive = enemies.some(enemy => enemy.boss);
       if (score >= bossScoreNext && !bossActive) {
+        // Keep later 50-point milestones queued until the current boss is defeated.
         const bossLevel = bossScoreNext / 50;
         const type = player.type;
         const baseSize = type === "plane" ? [96, 96] :
@@ -835,6 +836,7 @@
         if (enemy.fire <= 0) {
           playBulletSound("red");
           const upgraded = score >= 40;
+          // Each boss tier adds bullets, damage, and speed to its attack.
           const bossBulletCount = enemy.boss
             ? Math.min(
               3 + (enemy.bossLevel - 1) * 2 +

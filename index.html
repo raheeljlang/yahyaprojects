@@ -364,7 +364,7 @@
       nextAidScore = 10;
       announcement = "";
       announcementTime = 0;
-      bossScoreNext = 30;
+      bossScoreNext = 50;
       wingmanMode = "ORBIT";
       playerShield = 0;
       wingmanShield = 0;
@@ -565,12 +565,12 @@
 
     function clearEnemies() {
       for (const enemy of enemies) {
-        if (enemy.hp > 0) {
+        if (enemy.hp > 0 && !enemy.boss) {
           damageEnemy(enemy, enemy.hp, false);
         }
       }
-      if (enemies.length) playBlastSound();
-      enemies = [];
+      if (enemies.some(enemy => enemy.hp > 0 && !enemy.boss)) playBlastSound();
+      enemies = enemies.filter(enemy => enemy.boss);
       enemyShots = [];
       bombs = bombs.filter(bomb => bomb.owner !== "red");
     }
@@ -590,7 +590,7 @@
         for (const target of [player, wingman]) {
           if (Math.hypot(target.x + target.w / 2 - cx, target.y + target.h / 2 - cy) < radius) {
             const shielded = target === player ? playerShield > 0 : wingmanShield > 0;
-            if (!shielded) damage(target, score >= 40 ? 60 : 50);
+            if (!shielded) damage(target, bomb.damage || (score >= 40 ? 60 : 50));
           }
         }
       }
@@ -764,22 +764,30 @@
 
       const bossActive = enemies.some(enemy => enemy.boss);
       if (score >= bossScoreNext && !bossActive) {
+        const bossLevel = bossScoreNext / 50;
         const type = player.type;
-        const size = type === "plane" ? [96, 96] :
-                     type === "tank" ? [104, 82] : [72, 96];
+        const baseSize = type === "plane" ? [96, 96] :
+                         type === "tank" ? [104, 82] : [72, 96];
+        const scale = Math.min(1 + (bossLevel - 1) * 0.08, 1.6);
+        const size = baseSize.map(dimension => Math.round(dimension * scale));
+        const hp = 300 + (bossLevel - 1) * 200;
         enemies.push({
           type,
           x: (canvas.width - size[0]) / 2,
-          y: -size[1],
+          y: 48,
           w: size[0],
           h: size[1],
-          hp: 300,
-          speed: 32,
+          hp,
+          maxHp: hp,
+          speed: 40 + bossLevel * 5,
           fire: 0.8,
           bomb: 2,
-          boss: true
+          boss: true,
+          bossLevel,
+          direction: 1,
+          contactDamageCooldown: 0
         });
-        bossScoreNext += 30;
+        bossScoreNext += 50;
         showAnnouncement("WARNING: BOSS INCOMING");
         playTone(110, 55, 0.5, 0.12, "triangle");
       }
@@ -809,24 +817,50 @@
       }
 
       for (const enemy of enemies) {
-        enemy.y += enemy.speed * dt *
-          (mutator === "SLOW-MO ENEMY" ? 0.55 : 1);
+        if (enemy.boss) {
+          enemy.x += enemy.direction * enemy.speed * dt;
+          enemy.contactDamageCooldown = Math.max(0, enemy.contactDamageCooldown - dt);
+          if (enemy.x <= 0 || enemy.x + enemy.w >= canvas.width) {
+            enemy.direction *= -1;
+            enemy.x = Math.max(0, Math.min(canvas.width - enemy.w, enemy.x));
+          }
+        } else {
+          enemy.y += enemy.speed * dt *
+            (mutator === "SLOW-MO ENEMY" ? 0.55 : 1);
+        }
+
         enemy.fire -= dt;
         enemy.bomb -= dt;
 
         if (enemy.fire <= 0) {
           playBulletSound("red");
           const upgraded = score >= 40;
-          const spread = enemy.boss ? [-90, -30, 30, 90]
+          const bossBulletCount = enemy.boss
+            ? Math.min(
+              3 + (enemy.bossLevel - 1) * 2 +
+                (mutator === "DOUBLE BARRAGE" ? 2 : 0),
+              11
+            )
+            : 0;
+          const spread = enemy.boss
+            ? Array.from(
+              { length: bossBulletCount },
+              (_, index) => (index - (bossBulletCount - 1) / 2) * 55
+            )
             : mutator === "DOUBLE BARRAGE"
-            ? [-70, -35, 35, 70]
-            : upgraded ? [-55, 0, 55] : [0];
+              ? [-70, -35, 35, 70]
+              : upgraded ? [-55, 0, 55] : [0];
+          const shotSpeed = enemy.boss
+            ? 220 + (enemy.bossLevel - 1) * 25
+            : upgraded ? 230 : 165;
+          const shotDamage = enemy.boss
+            ? 16 + (enemy.bossLevel - 1) * 6
+            : upgraded ? 20 : 10;
           for (const vx of spread) {
             spawnShot(enemy.x + enemy.w / 2 - 3, enemy.y + enemy.h,
-              vx, upgraded || enemy.boss ? 230 : 165,
-              enemy.boss ? 25 : upgraded ? 20 : 10, "red");
+              vx, shotSpeed, shotDamage, "red");
           }
-          enemy.fire = enemy.boss ? 0.72 :
+          enemy.fire = enemy.boss ? Math.max(0.5, 1.35 - enemy.bossLevel * 0.08) :
                        upgraded ? 1.2 : 2;
         }
 
@@ -834,9 +868,17 @@
           bombs.push({
             x: enemy.x + enemy.w / 2 - 7,
             y: enemy.y + enemy.h / 2,
-            w: 14, h: 18, fuse: 1.1, owner: "red"
+            w: 14, h: 18,
+            fuse: 1.1,
+            owner: "red",
+            ...(enemy.boss && {
+              damage: 60 + (enemy.bossLevel - 1) * 10,
+              radius: 90 + (enemy.bossLevel - 1) * 8
+            })
           });
-          enemy.bomb = score >= 40 ? 3 : 4.5;
+          enemy.bomb = enemy.boss
+            ? Math.max(1.6, 3.8 - enemy.bossLevel * 0.25)
+            : score >= 40 ? 3 : 4.5;
         }
       }
 
@@ -900,11 +942,25 @@
 
       for (const enemy of enemies) {
         if (enemy.hp > 0 && overlaps(enemy, playerBox)) {
-          if (playerShield <= 0) damage(player, 20);
-          damageEnemy(enemy, enemy.hp);
+          if (enemy.boss) {
+            if (enemy.contactDamageCooldown <= 0) {
+              if (playerShield <= 0) damage(player, 45);
+              enemy.contactDamageCooldown = 1;
+            }
+          } else {
+            if (playerShield <= 0) damage(player, 20);
+            damageEnemy(enemy, enemy.hp);
+          }
         } else if (enemy.hp > 0 && overlaps(enemy, wingBox)) {
-          if (wingmanShield <= 0) damage(wingman, 20);
-          damageEnemy(enemy, enemy.hp);
+          if (enemy.boss) {
+            if (enemy.contactDamageCooldown <= 0) {
+              if (wingmanShield <= 0) damage(wingman, 45);
+              enemy.contactDamageCooldown = 1;
+            }
+          } else {
+            if (wingmanShield <= 0) damage(wingman, 20);
+            damageEnemy(enemy, enemy.hp);
+          }
         }
       }
 
@@ -1202,7 +1258,17 @@
       }
       for (const enemy of enemies) {
         drawUnit(enemy, "red", true);
-        healthBar(enemy.x, enemy.y - 9, enemy.w, enemy.hp);
+        if (enemy.boss) {
+          healthBar(enemy.x, enemy.y + enemy.h + 4, enemy.w, enemy.hp, enemy.maxHp);
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 12px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(`BOSS ${enemy.bossLevel}`, enemy.x + enemy.w / 2,
+            enemy.y + enemy.h + 20);
+          ctx.textAlign = "left";
+        } else {
+          healthBar(enemy.x, enemy.y - 9, enemy.w, enemy.hp);
+        }
       }
 
       ctx.fillStyle = "#fff28a";

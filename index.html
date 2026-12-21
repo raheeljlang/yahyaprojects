@@ -755,18 +755,33 @@
       )) {
         spawnTimer = 0;
         const type = player.type;
-        const size = type === "plane" ? [42, 58] :
-                     type === "tank" ? [46, 48] : [28, 38];
+        const archetypeRoll = Math.random();
+        const archetype = archetypeRoll < 0.28 ? "brute" :
+          archetypeRoll < 0.62 ? "hunter" : "skirmisher";
+        const baseSize = type === "plane" ? [42, 58] :
+                         type === "tank" ? [46, 48] : [28, 38];
+        const sizeScale = archetype === "brute" ? 1.18 :
+          archetype === "hunter" ? 0.9 : 1;
+        const size = baseSize.map(dimension => Math.round(dimension * sizeScale));
         const baseHp = type === "plane" ? 45 : 35;
+        const hpScale = archetype === "brute" ? 1.8 :
+          archetype === "hunter" ? 0.78 : 1;
+        const speedScale = archetype === "brute" ? 0.72 :
+          archetype === "hunter" ? 1.22 : 1;
+        const maxHp = Math.round(baseHp * difficultyScale * hpScale);
         enemies.push({
           type,
+          archetype,
           x: Math.random() * (canvas.width - size[0]),
           y: -size[1],
           w: size[0], h: size[1],
-          hp: Math.round(baseHp * difficultyScale),
+          hp: maxHp,
+          maxHp,
           speed: (faster ? 100 + Math.random() * 40 : 65 + Math.random() * 30) *
-            (1 + (level - 1) * 0.01),
-          fire: 1 + Math.random() * 1.4,
+            (1 + (level - 1) * 0.01) * speedScale,
+          fire: (1 + Math.random() * 1.4) *
+            (archetype === "brute" ? 1.4 : archetype === "hunter" ? 0.82 : 1),
+          phase: Math.random() * Math.PI * 2,
           bomb: 3 + Math.random() * 2
         });
       }
@@ -835,8 +850,17 @@
             enemy.x = Math.max(0, Math.min(canvas.width - enemy.w, enemy.x));
           }
         } else {
-          enemy.y += enemy.speed * dt *
-            (mutator === "SLOW-MO ENEMY" ? 0.55 : 1);
+          const slowMotion = mutator === "SLOW-MO ENEMY" ? 0.55 : 1;
+          enemy.y += enemy.speed * dt * slowMotion *
+            (enemy.archetype === "hunter" ? 0.82 : 1);
+          if (enemy.archetype === "hunter") {
+            const targetX = player.x + player.w / 2 - (enemy.x + enemy.w / 2);
+            enemy.x += Math.sign(targetX) *
+              Math.min(Math.abs(targetX), enemy.speed * 0.7 * dt);
+          } else if (enemy.archetype !== "brute") {
+            enemy.x += Math.sin(clock * 2.8 + enemy.phase) * 36 * dt;
+          }
+          enemy.x = Math.max(0, Math.min(canvas.width - enemy.w, enemy.x));
         }
 
         enemy.fire -= dt;
@@ -858,27 +882,47 @@
               { length: bossBulletCount },
               (_, index) => (index - (bossBulletCount - 1) / 2) * 55
             )
-            : mutator === "DOUBLE BARRAGE"
-              ? [-70, -35, 35, 70]
-              : upgraded ? [-55, 0, 55] : [0];
+            : enemy.archetype === "brute"
+              ? [-42, 0, 42]
+              : enemy.archetype === "hunter" ? [] :
+                mutator === "DOUBLE BARRAGE"
+                  ? [-70, -35, 35, 70]
+                  : upgraded ? [-55, 0, 55] : [0];
           const shotSpeed = enemy.boss
             ? 220 + Math.min(enemy.bossLevel - 1, 47) * 8
-            : (upgraded ? 230 : 165) * difficultyScale;
+            : (upgraded ? 230 : 165) * difficultyScale *
+              (enemy.archetype === "brute" ? 0.9 : 1);
           const shotDamage = enemy.boss
             ? 16 + Math.min(enemy.bossLevel - 1, 27) * 2
-            : Math.round((upgraded ? 20 : 10) * difficultyScale);
-          for (const vx of spread) {
+            : Math.round((upgraded ? 20 : 10) * difficultyScale *
+              (enemy.archetype === "brute" ? 1.35 : 1));
+          let enemyShotsToFire;
+          if (!enemy.boss && enemy.archetype === "hunter") {
+            const targetX = player.x + player.w / 2 - (enemy.x + enemy.w / 2);
+            const targetY = Math.max(80, player.y + player.h / 2 -
+              (enemy.y + enemy.h));
+            const aim = Math.atan2(targetX, targetY);
+            enemyShotsToFire = [[Math.sin(aim) * shotSpeed, Math.cos(aim) * shotSpeed]];
+          } else {
+            enemyShotsToFire = spread.map(vx => [vx, shotSpeed]);
+          }
+          for (const [vx, vy] of enemyShotsToFire) {
             spawnShot(enemy.x + enemy.w / 2 - 3, enemy.y + enemy.h,
-              vx, shotSpeed, shotDamage, "red");
+              vx, vy, shotDamage, "red");
           }
           enemy.fire = enemy.boss
             ? Math.max(0.45, 1.35 - enemy.bossLevel * 0.009)
-            : Math.max(0.45, (upgraded ? 1.2 : 2) / difficultyScale);
+            : Math.max(0.6, (upgraded ? 1.2 : 2) / difficultyScale *
+              (enemy.archetype === "brute" ? 1.45 :
+                enemy.archetype === "hunter" ? 0.82 : 1));
         }
 
         if (enemy.bomb <= 0 && player.type !== "plane") {
+          const bombX = enemy.archetype === "hunter"
+            ? player.x + player.w / 2 - 7
+            : enemy.x + enemy.w / 2 - 7;
           bombs.push({
-            x: enemy.x + enemy.w / 2 - 7,
+            x: bombX,
             y: enemy.y + enemy.h / 2,
             w: 14, h: 18,
             fuse: 1.1,
@@ -890,7 +934,9 @@
           });
           enemy.bomb = enemy.boss
             ? Math.max(1.6, 3.8 - enemy.bossLevel * 0.02)
-            : Math.max(1.2, (score >= 40 ? 3 : 4.5) / difficultyScale);
+            : Math.max(1.2, (score >= 40 ? 3 : 4.5) / difficultyScale *
+              (enemy.archetype === "brute" ? 1.35 :
+                enemy.archetype === "hunter" ? 0.82 : 1));
         }
       }
 
@@ -1219,6 +1265,70 @@
       }
     }
 
+    function drawEnemyDetails(enemy) {
+      const colors = {
+        skirmisher: "#ff8b72",
+        hunter: "#d59aff",
+        brute: "#ffc46b"
+      };
+      const color = enemy.boss ? "#ffe27a" : colors[enemy.archetype];
+      const pulse = 0.8 + Math.sin(clock * 5 + (enemy.phase || 0)) * 0.2;
+      ctx.save();
+      ctx.translate(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2);
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = enemy.boss ? 3 : 2;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = enemy.boss ? 18 : 10;
+
+      if (enemy.boss) {
+        ctx.beginPath();
+        ctx.moveTo(-enemy.w * 0.35, -enemy.h * 0.28);
+        ctx.lineTo(-enemy.w * 0.48, -enemy.h * 0.48);
+        ctx.lineTo(-enemy.w * 0.12, -enemy.h * 0.36);
+        ctx.moveTo(enemy.w * 0.35, -enemy.h * 0.28);
+        ctx.lineTo(enemy.w * 0.48, -enemy.h * 0.48);
+        ctx.lineTo(enemy.w * 0.12, -enemy.h * 0.36);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, 0, enemy.w * 0.16, enemy.h * 0.12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (enemy.archetype === "brute") {
+        ctx.beginPath();
+        ctx.moveTo(-enemy.w * 0.38, -enemy.h * 0.18);
+        ctx.lineTo(-enemy.w * 0.52, -enemy.h * 0.05);
+        ctx.lineTo(-enemy.w * 0.38, enemy.h * 0.13);
+        ctx.moveTo(enemy.w * 0.38, -enemy.h * 0.18);
+        ctx.lineTo(enemy.w * 0.52, -enemy.h * 0.05);
+        ctx.lineTo(enemy.w * 0.38, enemy.h * 0.13);
+        ctx.stroke();
+        ctx.strokeRect(-enemy.w * 0.22, -enemy.h * 0.2,
+          enemy.w * 0.44, enemy.h * 0.38);
+      } else if (enemy.archetype === "hunter") {
+        ctx.beginPath();
+        ctx.ellipse(0, -enemy.h * 0.1, enemy.w * 0.24, enemy.h * 0.12,
+          0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(-enemy.w * 0.32, enemy.h * 0.06);
+        ctx.lineTo(-enemy.w * 0.48, enemy.h * 0.28);
+        ctx.lineTo(-enemy.w * 0.18, enemy.h * 0.2);
+        ctx.moveTo(enemy.w * 0.32, enemy.h * 0.06);
+        ctx.lineTo(enemy.w * 0.48, enemy.h * 0.28);
+        ctx.lineTo(enemy.w * 0.18, enemy.h * 0.2);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(-enemy.w * 0.22, -enemy.h * 0.24);
+        ctx.lineTo(-enemy.w * 0.1, enemy.h * 0.02);
+        ctx.moveTo(enemy.w * 0.22, -enemy.h * 0.24);
+        ctx.lineTo(enemy.w * 0.1, enemy.h * 0.02);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     function healthBar(x, y, width, hp, maxHp = 100) {
       ctx.fillStyle = "#302c2c";
       ctx.fillRect(x, y, width, 7);
@@ -1252,6 +1362,7 @@
       drawUnit(player, "blue");
       for (const enemy of enemies) {
         drawUnit(enemy, "red", true);
+        drawEnemyDetails(enemy);
         if (enemy.boss) {
           healthBar(enemy.x, enemy.y + enemy.h + 4, enemy.w, enemy.hp, enemy.maxHp);
           ctx.fillStyle = "#fff";
@@ -1261,7 +1372,19 @@
             enemy.y + enemy.h + 20);
           ctx.textAlign = "left";
         } else {
-          healthBar(enemy.x, enemy.y - 9, enemy.w, enemy.hp);
+          healthBar(enemy.x, enemy.y - 9, enemy.w, enemy.hp, enemy.maxHp);
+          const names = {
+            skirmisher: "SKIRMISHER",
+            hunter: "HUNTER",
+            brute: "BRUTE"
+          };
+          ctx.fillStyle = names[enemy.archetype] === "BRUTE" ? "#ffc46b" :
+            names[enemy.archetype] === "HUNTER" ? "#d59aff" : "#ff9c86";
+          ctx.font = "bold 9px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(names[enemy.archetype],
+            enemy.x + enemy.w / 2, Math.max(55, enemy.y - 13));
+          ctx.textAlign = "left";
         }
       }
 
